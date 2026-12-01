@@ -67,39 +67,74 @@ async def history(request: Request, range: str = "24h") -> dict[str, Any]:
     return data
 
 
+# ---- reports -----------------------------------------------------------
+# ?inline=1 is a preview: shown in the browser, not counted as a report. Anything else is a download
+# and is logged, which is what "since last report" (?since=last) measures from.
+REPORT_KINDS = {"report": "SHLPanelStatus", "report-changes": "SHLPanelChanges", "report-changelog": "SHLPanelChangelog"}
+
+
+def _pdf_response(pdf: bytes, filename: str, inline: bool) -> Response:
+    disposition = "inline" if inline else "attachment"
+    return Response(pdf, media_type="application/pdf",
+                    headers={"Content-Disposition": f'{disposition}; filename="{filename}"'})
+
+
+async def _log_download(mon: Monitor, kind: str, now: float, inline: bool) -> None:
+    if not inline and mon.history:
+        await asyncio.to_thread(mon.history.log_report, kind, now)
+
+
+@router.get("/reports/last")
+async def last_reports(request: Request) -> dict[str, float]:
+    """Report kind -> when it was last downloaded (previews don't count)."""
+    mon = _monitor(request)
+    return await asyncio.to_thread(mon.history.last_reports) if mon.history else {}
+
+
 @router.get("/report.pdf")
-async def report_pdf(request: Request, tz: str | None = None) -> Response:
+async def report_pdf(request: Request, tz: str | None = None, inline: bool = False) -> Response:
     """Plain circuit status report for all enabled panels. tz: IANA zone for timestamps (default UTC)."""
-    snap = _monitor(request).snapshot()
+    mon = _monitor(request)
+    snap = mon.snapshot()
     now = time.time()
     pdf = await asyncio.to_thread(build_report, snap, tz, now)
-    return Response(pdf, media_type="application/pdf",
-                    headers={"Content-Disposition": f'attachment; filename="{report_filename(now, tz)}"'})
+    await _log_download(mon, "report", now, inline)
+    return _pdf_response(pdf, report_filename(now, tz, REPORT_KINDS["report"]), inline)
 
 
-async def _changes_pdf(request: Request, tz: str | None, hours: int, build, prefix: str) -> Response:
+async def _changes_pdf(request: Request, kind: str, build, tz: str | None, hours: int, since: str | None,
+                       inline: bool) -> Response:
     mon = _monitor(request)
     if not mon.history:
         raise HTTPException(503, "history is disabled")
-    hours = max(1, min(hours, 24 * 30))
     now = time.time()
-    rows = await asyncio.to_thread(mon.history.changes_since, now - hours * 3600)
+    hours = max(1, min(hours, 24 * 30))
+    start = None
+    if since == "last":
+        # resolved before this download is logged; with no earlier report, fall back to `hours`
+        start = (await asyncio.to_thread(mon.history.last_reports)).get(kind)
+        if start is not None:
+            start = max(start, now - request.app.state.settings.history_days * 86400)  # nothing older is kept
+    rows = await asyncio.to_thread(mon.history.changes_since, start if start is not None else now - hours * 3600)
     order = [(p.ip, p.name) for p in mon.registry.panels]
-    pdf = await asyncio.to_thread(build, rows, order, tz, now, hours)
-    name = report_filename(now, tz, prefix)
-    return Response(pdf, media_type="application/pdf", headers={"Content-Disposition": f'attachment; filename="{name}"'})
+    pdf = await asyncio.to_thread(build, rows, order, tz, now, hours, start)
+    await _log_download(mon, kind, now, inline)
+    return _pdf_response(pdf, report_filename(now, tz, REPORT_KINDS[kind]), inline)
 
 
 @router.get("/report-changes.pdf")
-async def report_changes_pdf(request: Request, tz: str | None = None, hours: int = 24) -> Response:
-    """Circuits whose status now differs from `hours` ago (net changes), grouped by panel."""
-    return await _changes_pdf(request, tz, hours, build_changes_report, "SHLPanelChanges")
+async def report_changes_pdf(request: Request, tz: str | None = None, hours: int = 24,
+                             since: str | None = None, inline: bool = False) -> Response:
+    """Circuits whose status now differs from the start of the window (net changes).
+    Window: the last `hours`, or since=last for "since this report was last downloaded"."""
+    return await _changes_pdf(request, "report-changes", build_changes_report, tz, hours, since, inline)
 
 
 @router.get("/report-changelog.pdf")
-async def report_changelog_pdf(request: Request, tz: str | None = None, hours: int = 24) -> Response:
-    """Every circuit status change and panel online/offline change in the last `hours`."""
-    return await _changes_pdf(request, tz, hours, build_changelog_report, "SHLPanelChangelog")
+async def report_changelog_pdf(request: Request, tz: str | None = None, hours: int = 24,
+                               since: str | None = None, inline: bool = False) -> Response:
+    """Every circuit status change and panel online/offline change in the window (see above)."""
+    return await _changes_pdf(request, "report-changelog", build_changelog_report, tz, hours, since, inline)
 
 
 # ---- panel registry ------------------------------------------------------

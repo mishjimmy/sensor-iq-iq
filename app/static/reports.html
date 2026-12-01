@@ -17,31 +17,47 @@
   </header>
   <main>
     <section class="reports">
-      <article class="report-card">
+      <article class="report-card" data-kind="report" data-title="Panel status">
         <h2>Panel status</h2>
         <p class="muted">Every panel and circuit as it is right now: status and when it last changed. Four panels per page.</p>
+        <div class="last-report muted"></div>
         <div class="report-actions">
-          <button class="btn primary" type="button" data-report="report">Download PDF</button>
+          <button class="btn" type="button" data-action="preview">Preview</button>
+          <button class="btn primary" type="button" data-action="download">Download PDF</button>
         </div>
       </article>
 
-      <article class="report-card">
+      <article class="report-card" data-kind="report-changes" data-title="Changes">
         <h2>Changes</h2>
         <p class="muted">Circuits whose status now is different from the start of the timeframe, e.g. off then, on now. Circuits that changed and changed back are left out.</p>
+        <div class="last-report muted"></div>
+        <label class="report-timeframe">Timeframe <select class="hours" aria-label="Timeframe for the changes report"></select></label>
         <div class="report-actions">
-          <label>Timeframe <select class="hours" aria-label="Timeframe for the changes report"></select></label>
-          <button class="btn primary" type="button" data-report="report-changes">Download PDF</button>
+          <button class="btn" type="button" data-action="preview">Preview</button>
+          <button class="btn primary" type="button" data-action="download">Download PDF</button>
         </div>
       </article>
 
-      <article class="report-card">
+      <article class="report-card" data-kind="report-changelog" data-title="Changelog">
         <h2>Changelog</h2>
         <p class="muted">Every individual status change in the timeframe, newest first, including panels going offline and coming back.</p>
+        <div class="last-report muted"></div>
+        <label class="report-timeframe">Timeframe <select class="hours" aria-label="Timeframe for the changelog report"></select></label>
         <div class="report-actions">
-          <label>Timeframe <select class="hours" aria-label="Timeframe for the changelog report"></select></label>
-          <button class="btn primary" type="button" data-report="report-changelog">Download PDF</button>
+          <button class="btn" type="button" data-action="preview">Preview</button>
+          <button class="btn primary" type="button" data-action="download">Download PDF</button>
         </div>
       </article>
+    </section>
+
+    <section class="preview" id="preview" hidden>
+      <div class="preview-head">
+        <h2 id="preview-title">Preview</h2>
+        <span class="muted" id="preview-note">Previews don't count as a report for "Since last report".</span>
+        <button class="btn primary" type="button" id="preview-download">Download PDF</button>
+        <button class="btn" type="button" id="preview-close">Close</button>
+      </div>
+      <iframe id="preview-frame" title="Report preview"></iframe>
     </section>
   </main>
   <script src="/static/reports.js"></script>

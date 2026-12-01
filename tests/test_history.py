@@ -75,3 +75,13 @@ def test_changes_since_logs_every_status_change(tmp_path):
     assert [(r["slot"], r["old"], r["new"]) for r in rows] == [(3, "on", "off"), (0, "online", "offline")]
     assert h.changes_since(T0 + 6)[0]["slot"] == 0
     h.close()
+
+
+def test_report_log(tmp_path):
+    h = History(tmp_path / "h.db")
+    assert h.last_reports() == {}
+    h.log_report("report-changes", 100.0)
+    h.log_report("report-changes", 200.0)
+    h.log_report("report", 150.0)
+    assert h.last_reports() == {"report-changes": 200.0, "report": 150.0}
+    h.close()

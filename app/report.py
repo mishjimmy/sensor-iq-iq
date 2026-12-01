@@ -40,6 +40,13 @@ def span_label(hours: int) -> str:
     return f"{hours} Hour{'s' if hours != 1 else ''}"
 
 
+def _window(now: float, hours: float, since: float | None) -> tuple[float, str]:
+    """Start of the report window and its title wording."""
+    if since is not None:
+        return since, "Since Last Report"
+    return now - hours * 3600, f"Last {span_label(int(hours))}"
+
+
 def _txt(s: Any) -> str:
     # built-in PDF fonts are Latin-1 only
     return str(s).encode("latin-1", "replace").decode("latin-1")
@@ -163,7 +170,8 @@ def _status_cell(pdf: FPDF, w: float, status: str) -> None:
 
 
 def build_changes_report(changes: list[dict[str, Any]], panel_order: list[tuple[str, str]],
-                         tz_name: str | None = None, now: float | None = None, hours: int = 24) -> bytes:
+                         tz_name: str | None = None, now: float | None = None, hours: int = 24,
+                         since: float | None = None) -> bytes:
     """changes: rows from History.changes_since; panel_order: [(ip, name)] in registry order."""
     tz = _tz(tz_name)
     now = time.time() if now is None else now
@@ -172,10 +180,11 @@ def build_changes_report(changes: list[dict[str, Any]], panel_order: list[tuple[
     pdf.set_auto_page_break(True, margin=MARGIN)
     pdf.add_page()
     pdf.set_font("Helvetica", "B", 13)
-    pdf.cell(0, 6, f"Circuit Changes - Last {span_label(hours)}")
+    start, span = _window(now, hours, since)
+    pdf.cell(0, 6, f"Circuit Changes - {span}")
     pdf.set_font("Helvetica", "", 9)
     pdf.cell(0, 6, f"Generated {_when(now, tz)}", align="R", new_x="LMARGIN", new_y="NEXT")
-    pdf.cell(0, 5, f"Circuits whose status now differs from {_when(now - hours * 3600, tz)}",
+    pdf.cell(0, 5, f"Circuits whose status now differs from {_when(start, tz)}",
              new_x="LMARGIN", new_y="NEXT")
 
     by_ip: dict[str, list[dict[str, Any]]] = {}
@@ -186,7 +195,7 @@ def build_changes_report(changes: list[dict[str, Any]], panel_order: list[tuple[
     if not order:
         pdf.ln(6)
         pdf.set_font("Helvetica", "", 10)
-        pdf.cell(0, 6, f"No circuits differ from {span_label(hours).lower()} ago.")
+        pdf.cell(0, 6, f"No circuits differ from {_when(start, tz)}.")
         return bytes(pdf.output())
 
     for ip in order:
@@ -228,7 +237,8 @@ def _log_header(pdf: FPDF) -> None:
 
 
 def build_changelog_report(changes: list[dict[str, Any]], panel_order: list[tuple[str, str]],
-                           tz_name: str | None = None, now: float | None = None, hours: int = 24) -> bytes:
+                           tz_name: str | None = None, now: float | None = None, hours: int = 24,
+                           since: float | None = None) -> bytes:
     """Every circuit status change and panel online/offline change in the window, grouped by panel."""
     tz = _tz(tz_name)
     now = time.time() if now is None else now
@@ -237,10 +247,11 @@ def build_changelog_report(changes: list[dict[str, Any]], panel_order: list[tupl
     pdf.set_auto_page_break(True, margin=MARGIN)
     pdf.add_page()
     pdf.set_font("Helvetica", "B", 13)
-    pdf.cell(0, 6, f"Circuit Changelog - Last {span_label(hours)}")
+    start, span = _window(now, hours, since)
+    pdf.cell(0, 6, f"Circuit Changelog - {span}")
     pdf.set_font("Helvetica", "", 9)
     pdf.cell(0, 6, f"Generated {_when(now, tz)}", align="R", new_x="LMARGIN", new_y="NEXT")
-    pdf.cell(0, 5, f"Every status change since {_when(now - hours * 3600, tz)}", new_x="LMARGIN", new_y="NEXT")
+    pdf.cell(0, 5, f"Every status change since {_when(start, tz)}", new_x="LMARGIN", new_y="NEXT")
 
     by_ip: dict[str, list[dict[str, Any]]] = {}
     for c in changes:
@@ -250,7 +261,7 @@ def build_changelog_report(changes: list[dict[str, Any]], panel_order: list[tupl
     if not order:
         pdf.ln(6)
         pdf.set_font("Helvetica", "", 10)
-        pdf.cell(0, 6, f"No changes in the last {span_label(hours).lower()}.")
+        pdf.cell(0, 6, f"No changes since {_when(start, tz)}.")
         return bytes(pdf.output())
 
     for ip in order:

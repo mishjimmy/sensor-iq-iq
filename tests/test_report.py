@@ -61,3 +61,9 @@ def test_span_label():
     from app.report import span_label
     assert [span_label(h) for h in (1, 6, 24, 48, 168, 720, 36)] == [
         "1 Hour", "6 Hours", "24 Hours", "2 Days", "7 Days", "30 Days", "36 Hours"]
+
+
+def test_since_window_title():
+    from app.report import _window
+    assert _window(10_000, 1, None) == (6_400, "Last 1 Hour")
+    assert _window(10_000, 24, 5_000) == (5_000, "Since Last Report")

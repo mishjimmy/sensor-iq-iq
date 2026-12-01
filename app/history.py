@@ -36,6 +36,10 @@ CREATE TABLE IF NOT EXISTS status_changes (
   old_status TEXT, new_status TEXT
 );
 CREATE INDEX IF NOT EXISTS status_changes_ts ON status_changes(ts);
+CREATE TABLE IF NOT EXISTS report_log (
+  ts REAL NOT NULL, kind TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS report_log_kind ON report_log(kind, ts);
 CREATE TABLE IF NOT EXISTS circuit_state (
   ip TEXT NOT NULL, slot INTEGER NOT NULL, status TEXT, since REAL, known INTEGER,
   PRIMARY KEY (ip, slot)
@@ -210,6 +214,17 @@ class History:
             self._db.executemany("INSERT OR REPLACE INTO circuit_state VALUES (?,?,?,?,?)",
                                  [(ip, slot, st, since, int(known)) for ip, slot, st, since, known in rows])
             self._db.commit()
+
+    # ---- report downloads (for "since last report") ----------------------
+    def log_report(self, kind: str, ts: float) -> None:
+        with self._lock:
+            self._db.execute("INSERT INTO report_log VALUES (?, ?)", (ts, kind))
+            self._db.commit()
+
+    def last_reports(self) -> dict[str, float]:
+        """Report kind -> time of its most recent download."""
+        with self._lock:
+            return dict(self._db.execute("SELECT kind, MAX(ts) FROM report_log GROUP BY kind").fetchall())
 
     def changes_since(self, since: float) -> list[dict[str, Any]]:
         """Circuit status changes plus panel online/offline changes since `since`, oldest first."""
