@@ -150,7 +150,7 @@ function renderCard() {
   card.hidden = false;
 }
 
-function render() { renderResults(); renderCard(); }
+function render() { $("#lclear").hidden = !$("#lq").value; renderResults(); renderCard(); }
 
 function connect() {
   const es = new EventSource("/api/stream");
@@ -172,11 +172,19 @@ function applyParams() {
   else if (ps.get("q")) { $("#lq").value = ps.get("q"); onInput(); }
 }
 
+function clearSearch() { $("#lq").value = ""; onInput(); $("#lq").focus(); }
+
 $("#lq").addEventListener("input", onInput);
 $("#lq").addEventListener("keydown", (ev) => {
-  if (ev.key === "Enter") { const hits = search($("#lq").value); if (hits.length) choose(hits[0].key); }
-  if (ev.key === "Escape") { $("#lq").value = ""; onInput(); }
+  if (ev.key === "Enter") {
+    ev.preventDefault();
+    const hits = search($("#lq").value);
+    if (hits.length && !selected) choose(hits[0].key);
+    $("#lq").select();  // ready to type the next circuit straight over this one
+  }
+  if (ev.key === "Escape") clearSearch();
 });
+$("#lclear").addEventListener("click", clearSearch);
 $("#lq").addEventListener("focus", () => $("#lq").select());
 setInterval(() => state && renderCard(), 5000);  // keep "updated x ago" honest between pushes
 render();

@@ -200,7 +200,13 @@ td.trip-num { color: var(--trip); font-weight: 600; }
 
 /* circuit lookup */
 main.lookup { max-width: 760px; margin: 0 auto; }
-.lookup-input { width: 100%; box-sizing: border-box; font-size: 22px !important; padding: 12px 16px !important; border-radius: 10px !important; }
+.lookup-search { position: relative; }
+.lookup-input { width: 100%; box-sizing: border-box; font-size: 22px !important; padding: 12px 52px 12px 16px !important; border-radius: 10px !important; }
+.lookup-input::-webkit-search-cancel-button { -webkit-appearance: none; appearance: none; display: none; }
+.lookup-clear { position: absolute; right: 8px; top: 50%; transform: translateY(-50%); width: 36px; height: 36px;
+  display: grid; place-items: center; border: 0; border-radius: 8px; background: transparent; color: var(--muted); cursor: pointer; }
+.lookup-clear:hover { background: var(--off-bg); color: var(--text); }
+.lookup-clear:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
 .lookup-hint { margin: 14px 2px; }
 .lookup-results { display: grid; grid-template-columns: repeat(auto-fill, minmax(220px, 1fr)); gap: 6px; }
 .lookup-hit { display: flex; align-items: center; gap: 8px; padding: 8px 10px; font: inherit; text-align: left; cursor: pointer;
@@ -208,23 +214,27 @@ main.lookup { max-width: 760px; margin: 0 auto; }
 .lookup-hit:hover, .lookup-hit:focus-visible { border-color: var(--accent); outline: none; }
 .lookup-hit .id { font-weight: 650; font-variant-numeric: tabular-nums; }
 .lookup-hit .muted { font-size: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
-.lookup-card { margin-top: 16px; background: var(--surface); border: 1px solid var(--border); border-left-width: 6px;
-  border-radius: var(--radius); padding: 18px 20px; }
-.lookup-card.on { border-left-color: var(--on); } .lookup-card.tripped { border-left-color: var(--trip); }
-.lookup-card.offline { border-left-color: var(--offline); } .lookup-card.off { border-left-color: var(--off); }
+/* the whole card takes the status colour: green = on, red = off / tripped (same in light and dark) */
+.lookup-card { --ink: #fff; --ink-2: rgba(255, 255, 255, .78); margin-top: 16px; border-radius: 12px; padding: 20px 22px;
+  background: var(--surface); border: 1px solid var(--border); color: var(--text); }
+.lookup-card.on { background: #15803d; } .lookup-card.off { background: #b91c1c; }
+.lookup-card.tripped { background: #7f1d1d; } .lookup-card.offline { background: #b45309; }
+.lookup-card.on, .lookup-card.off, .lookup-card.tripped, .lookup-card.offline { border-color: transparent; color: var(--ink); }
+.lookup-card:is(.on, .off, .tripped, .offline) :is(.label, dt, .muted, .lookup-foot) { color: var(--ink-2); }
 .lookup-head { display: flex; align-items: center; gap: 16px; flex-wrap: wrap; }
 .lookup-id { font-size: 40px; font-weight: 700; font-variant-numeric: tabular-nums; line-height: 1; }
-.lookup-status { font-size: 22px; font-weight: 700; padding: 6px 14px; border-radius: 8px; background: var(--off-bg); color: var(--off); }
-.lookup-status.on { background: var(--on-bg); color: var(--on); }
-.lookup-status.tripped { background: var(--trip-bg); color: var(--trip); }
-.lookup-status.offline { background: var(--offline-bg); color: var(--offline); }
+.lookup-status { font-size: 22px; font-weight: 700; padding: 6px 14px; border-radius: 8px; background: rgba(255, 255, 255, .18); }
+.lookup-card.empty .lookup-status { background: var(--off-bg); color: var(--muted); }
 .lookup-metrics { display: grid; grid-template-columns: repeat(auto-fit, minmax(120px, 1fr)); gap: 12px; margin: 18px 0 4px; }
 .lookup-metrics .label { color: var(--muted); font-size: 12px; }
 .lookup-metrics .value { font-size: 24px; font-weight: 650; font-variant-numeric: tabular-nums; }
 .lookup-metrics .small { font-size: 12px; margin-top: 3px; }
-.meter { height: 8px; border-radius: 4px; background: var(--off-bg); overflow: hidden; margin-top: 8px; }
-.meter span { display: block; height: 100%; background: var(--on); }
-.meter.warn span { background: var(--offline); } .meter.over span { background: var(--trip); }
+.meter { height: 8px; border-radius: 4px; background: rgba(255, 255, 255, .25); overflow: hidden; margin-top: 8px; }
+.meter span { display: block; height: 100%; background: #fff; }
+.meter.warn span { background: #fde047; } .meter.over span { background: #fca5a5; }
+/* match chips use the same colours */
+.lookup-hit .chip.on { background: #15803d; color: #fff; } .lookup-hit .chip.off { background: #b91c1c; color: #fff; }
+.lookup-hit .chip.tripped { background: #7f1d1d; color: #fff; } .lookup-hit .chip.offline { background: #b45309; color: #fff; }
 .lookup-details { display: grid; grid-template-columns: max-content 1fr; gap: 8px 18px; margin: 18px 0 0; }
 .lookup-details dt { color: var(--muted); font-size: 13px; }
 .lookup-details dd { margin: 0; min-width: 0; overflow-wrap: anywhere; }

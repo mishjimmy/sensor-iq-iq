@@ -18,8 +18,14 @@
     </nav>
   </header>
   <main class="lookup">
-    <input type="search" id="lq" class="lookup-input" placeholder="Circuit number, e.g. 1218 (or a room)"
-           aria-label="Find a circuit" autocomplete="off" autofocus>
+    <div class="lookup-search">
+      <input type="search" id="lq" class="lookup-input" placeholder="Circuit number, e.g. 1218 (or a room)"
+             aria-label="Find a circuit" autocomplete="off" enterkeyhint="search" autofocus>
+      <button type="button" id="lclear" class="lookup-clear" aria-label="Clear search" title="Clear (Esc)" hidden>
+        <svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true" fill="none" stroke="currentColor"
+             stroke-width="2.25" stroke-linecap="round"><path d="M6 6l12 12M18 6L6 18"/></svg>
+      </button>
+    </div>
     <div id="results"></div>
     <article id="circuit" class="lookup-card" hidden></article>
   </main>
