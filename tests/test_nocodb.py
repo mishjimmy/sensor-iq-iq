@@ -123,3 +123,24 @@ async def test_detail_compare_ignores_chip_order_and_list_form():
         n = NocoClient("https://noco.example", "tok", "T", c, base_id="B", **FIELDS)
         n._sent_changed[1] = _iso(1_800_000_500)                # what it wrote last time (2306's change)
         assert await n.sync(dict(LOOKUP)) == 0
+
+
+@pytest.mark.asyncio
+async def test_without_status_column_only_detail_and_change_are_read_and_written():
+    noco = FakeNoco([{"Id": 1, "Circuits": "1126,1213", "Circuit Detail": None}], choices=[])
+    seen = []
+    inner = noco.handler
+
+    def handler(req):
+        if req.method == "GET" and req.url.path.endswith("/records"):
+            seen.append(req.url.params["fields"])
+        return inner(req)
+
+    lookup = {"1126": ckt("1126", "on", 1_800_000_000), "1213": ckt("1213", "tripped", 1_800_000_100)}
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as c:
+        n = NocoClient("https://noco.example", "tok", "T", c, base_id="B", **{**FIELDS, "status_field": ""})
+        assert await n.sync(lookup) == 1
+        assert await n.sync(lookup) == 0
+    assert seen[0] == "Id,Circuits,Circuit Detail"
+    assert noco.patches[0] == [{"Id": 1, "Circuit Detail": "1126 On,1213 Tripped",
+                                "Circuit Last Change": _iso(1_800_000_100)}]

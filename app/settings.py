@@ -21,7 +21,7 @@ class Settings(BaseSettings):
     nocodb_base_id: str = ""  # lets the service add chip options via the v3 field API
     nocodb_sync_interval_s: float = 15
     nocodb_circuits_field: str = "Circuits"
-    nocodb_status_field: str = "Circuit Status"
+    nocodb_status_field: str = ""  # optional one-word summary column (e.g. "Circuit Status"); blank = not used
     nocodb_detail_field: str = "Circuit Detail"
     nocodb_changed_field: str = "Circuit Last Change"
 

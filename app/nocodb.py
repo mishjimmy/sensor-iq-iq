@@ -2,7 +2,7 @@
 
 Reads each row's circuits column (free text such as "1218" or "2305,2306") and writes three columns
 this service owns:
-  - status:  one-word summary (SingleSelect): On / Off / Tripped / Mixed / Offline / Not monitored
+  - status:  optional one-word summary (SingleSelect): On / Off / Tripped / Mixed / Offline / Not monitored
   - detail:  one chip per circuit (MultiSelect), e.g. "2305 On", "2306 Off", coloured by status
   - changed: when the most recently changed of those circuits last changed (DateTime)
 No other column is ever written, and only rows whose readback changed are sent. Chip options for the
@@ -98,7 +98,7 @@ class NocoClient:
     # ---- rows ----------------------------------------------------------
     async def fetch_rows(self) -> list[dict[str, Any]]:
         rows: list[dict[str, Any]] = []
-        fields = ",".join(["Id", self.f_circuits, self.f_status, self.f_detail])
+        fields = ",".join(f for f in ["Id", self.f_circuits, self.f_status, self.f_detail] if f)
         offset = 0
         while True:
             r = await self.client.get(self.url, headers=self.headers, timeout=30,
@@ -117,11 +117,15 @@ class NocoClient:
             status, chips, changed = readback(parse_circuits(row.get(self.f_circuits)), lookup)
             changed_iso = _iso(changed)
             rid = row["Id"]
-            if (row.get(self.f_status) or None) == status and _chips_of(row.get(self.f_detail)) == sorted(chips) \
-                    and (status is None or self._sent_changed.get(rid, "?") == changed_iso):
+            # the summary column is optional (blank NOCODB_STATUS_FIELD = don't read or write it)
+            status_same = not self.f_status or (row.get(self.f_status) or None) == status
+            if status_same and _chips_of(row.get(self.f_detail)) == sorted(chips) \
+                    and (not chips or self._sent_changed.get(rid, "?") == changed_iso):
                 continue
-            updates.append({"Id": rid, self.f_status: status, self.f_detail: ",".join(chips) or None,
-                            self.f_changed: changed_iso})
+            update = {"Id": rid, self.f_detail: ",".join(chips) or None, self.f_changed: changed_iso}
+            if self.f_status:
+                update[self.f_status] = status
+            updates.append(update)
         return updates
 
     # ---- chip options on the detail column ------------------------------
