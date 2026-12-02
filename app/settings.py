@@ -18,7 +18,8 @@ class Settings(BaseSettings):
     nocodb_url: str = "https://app.nocodb.com"
     nocodb_api_token: str = ""
     nocodb_table_id: str = ""
-    nocodb_sync_interval_s: float = 30
+    nocodb_base_id: str = ""  # lets the service add chip options via the v3 field API
+    nocodb_sync_interval_s: float = 15
     nocodb_circuits_field: str = "Circuits"
     nocodb_status_field: str = "Circuit Status"
     nocodb_detail_field: str = "Circuit Detail"

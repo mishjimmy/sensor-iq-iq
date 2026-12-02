@@ -75,7 +75,8 @@ class Monitor:
                       if settings.grist_enabled else None)
         self.nocodb = (NocoClient(settings.nocodb_url, settings.nocodb_api_token, settings.nocodb_table_id, self.client,
                                   circuits_field=settings.nocodb_circuits_field, status_field=settings.nocodb_status_field,
-                                  detail_field=settings.nocodb_detail_field, changed_field=settings.nocodb_changed_field)
+                                  detail_field=settings.nocodb_detail_field, changed_field=settings.nocodb_changed_field,
+                                  base_id=settings.nocodb_base_id)
                        if settings.nocodb_enabled else None)
         self.nocodb_status: dict[str, Any] = {"enabled": settings.nocodb_enabled, "last_sync": None, "error": None}
         self._tasks: list[asyncio.Task] = []

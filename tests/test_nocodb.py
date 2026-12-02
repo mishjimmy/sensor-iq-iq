@@ -4,7 +4,7 @@ import httpx
 import pytest
 
 from app.model import Circuit
-from app.nocodb import NocoClient, parse_circuits, readback
+from app.nocodb import NocoClient, _iso, chip_color, parse_circuits, readback
 
 
 def ckt(cid, status, changed=None):
@@ -13,6 +13,8 @@ def ckt(cid, status, changed=None):
 
 LOOKUP = {"2305": ckt("2305", "on", 1_800_000_000), "2306": ckt("2306", "off", 1_800_000_500),
           "1218": ckt("1218", "on", 1_700_000_000), "1201": ckt("1201", "tripped"), "1202": ckt("1202", "offline")}
+FIELDS = dict(circuits_field="Circuits", status_field="Circuit Status", detail_field="Circuit Detail",
+              changed_field="Circuit Last Change")
 
 
 def test_parse_circuits():
@@ -22,47 +24,102 @@ def test_parse_circuits():
     assert parse_circuits("12345, 1218") == ["1218"]          # 5 digits isn't a circuit
 
 
-def test_readback_summaries():
-    assert readback([], LOOKUP) == (None, None, None)
-    assert readback(["1218"], LOOKUP) == ("On", "1218 On", 1_700_000_000)
-    assert readback(["2305", "2306"], LOOKUP) == ("Mixed", "2305 On · 2306 Off", 1_800_000_500)
+def test_readback_one_chip_per_circuit():
+    assert readback([], LOOKUP) == (None, [], None)
+    assert readback(["1218"], LOOKUP) == ("On", ["1218 On"], 1_700_000_000)
+    assert readback(["2305", "2306"], LOOKUP) == ("Mixed", ["2305 On", "2306 Off"], 1_800_000_500)
     assert readback(["2305", "1201"], LOOKUP)[0] == "Tripped"     # a trip beats everything
     assert readback(["1218", "1202"], LOOKUP)[0] == "Offline"
-    assert readback(["4101"], LOOKUP) == ("Not monitored", "4101 not monitored", None)
-    assert readback(["2306", "4101"], LOOKUP)[:2] == ("Off", "2306 Off · 4101 not monitored")
+    assert readback(["4101"], LOOKUP) == ("Not monitored", ["4101 Not monitored"], None)
+    assert readback(["2306", "4101"], LOOKUP)[:2] == ("Off", ["2306 Off", "4101 Not monitored"])
+    assert chip_color("2305 On") == "#9fe8b5" and chip_color("2306 Off") == "#ffb3b3"
+    assert chip_color("4101 Not monitored") == "#eeeeee"
+
+
+class FakeNoco:
+    """Just enough of NocoDB: v2 records, v3 field meta (or a 404 to force the v2 meta fallback)."""
+
+    def __init__(self, rows, choices, v3=True):
+        self.rows = {r["Id"]: r for r in rows}
+        self.choices = list(choices)
+        self.v3 = v3
+        self.patches, self.meta_patches = [], []
+
+    def handler(self, req: httpx.Request):
+        assert req.headers["xc-token"] == "tok"
+        path = req.url.path
+        if path == "/api/v2/tables/T/records":
+            if req.method == "GET":
+                return httpx.Response(200, json={"list": list(self.rows.values()), "pageInfo": {"isLastPage": True}})
+            body = json.loads(req.content)
+            for u in body:  # NocoDB rejects values that aren't options of the select
+                bad = [c for c in (u["Circuit Detail"] or "").split(",") if c and c not in self.choices]
+                if bad:
+                    return httpx.Response(400, json={"msg": f"Invalid option(s) {bad}"})
+            self.patches.append(body)
+            for u in body:
+                self.rows[u["Id"]].update(u)
+            return httpx.Response(200, json=[{"Id": u["Id"]} for u in body])
+        if path == "/api/v3/meta/bases/B/tables/T":
+            if not self.v3:
+                return httpx.Response(404, json={})
+            return httpx.Response(200, json={"fields": [{"id": "fd", "title": "Circuit Detail", "type": "MultiSelect",
+                                                         "options": {"choices": [{"id": f"s{i}", "title": c, "color": "#eee"}
+                                                                                 for i, c in enumerate(self.choices)]}}]})
+        if path == "/api/v3/meta/bases/B/fields/fd":
+            body = json.loads(req.content)
+            self.meta_patches.append(body)
+            self.choices = [c["title"] for c in body["options"]["choices"]]
+            return httpx.Response(200, json={})
+        if path == "/api/v2/meta/tables/T":
+            return httpx.Response(200, json={"columns": [{"id": "c1", "title": "Circuit Detail", "column_name": "cd",
+                                                          "uidt": "MultiSelect", "colOptions": {"options": [
+                                                              {"id": f"s{i}", "title": c, "order": i + 1}
+                                                              for i, c in enumerate(self.choices)]}}]})
+        if path == "/api/v2/meta/columns/c1":
+            body = json.loads(req.content)
+            self.meta_patches.append(body)
+            self.choices = [o["title"] for o in body["colOptions"]["options"]]
+            return httpx.Response(200, json={})
+        raise AssertionError(f"unexpected {req.method} {path}")
 
 
 @pytest.mark.asyncio
-async def test_sync_writes_only_changed_rows_and_only_our_columns():
-    table = {1: {"Id": 1, "Circuits": "1218", "Circuit Status": None, "Circuit Detail": None},
-             2: {"Id": 2, "Circuits": "", "Circuit Status": None, "Circuit Detail": None},
-             3: {"Id": 3, "Circuits": "", "Circuit Status": "On", "Circuit Detail": "9999 On"}}  # circuits removed
-    patches = []
+@pytest.mark.parametrize("v3", [True, False])
+async def test_sync_adds_chip_options_then_writes_only_changed_rows(v3):
+    noco = FakeNoco([{"Id": 1, "Circuits": "2305,2306", "Circuit Status": None, "Circuit Detail": None},
+                     {"Id": 2, "Circuits": "", "Circuit Status": None, "Circuit Detail": None},
+                     {"Id": 3, "Circuits": "", "Circuit Status": "On", "Circuit Detail": "9999 On"}],  # circuits removed
+                    choices=["9999 On", "2305 On"], v3=v3)
     lookup = dict(LOOKUP)
-
-    def handler(req: httpx.Request):
-        assert req.headers["xc-token"] == "tok"
-        assert req.url.path == "/api/v2/tables/T/records"
-        if req.method == "GET":
-            return httpx.Response(200, json={"list": list(table.values()), "pageInfo": {"isLastPage": True}})
-        assert req.method == "PATCH"
-        body = json.loads(req.content)
-        patches.append(body)
-        for u in body:
-            table[u["Id"]].update(u)
-        return httpx.Response(200, json=[{"Id": u["Id"]} for u in body])
-
-    async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as c:
-        n = NocoClient("https://noco.example/", "tok", "T", c, circuits_field="Circuits", status_field="Circuit Status",
-                       detail_field="Circuit Detail", changed_field="Circuit Last Change")
+    async with httpx.AsyncClient(transport=httpx.MockTransport(noco.handler)) as c:
+        n = NocoClient("https://noco.example/", "tok", "T", c, base_id="B", **FIELDS)
         assert await n.sync(lookup) == 2
-        sent = {u["Id"]: u for u in patches[0]}
+        assert "2306 Off" in noco.choices                     # added before the write
+        new = (noco.meta_patches[0]["options"]["choices"] if v3 else noco.meta_patches[0]["colOptions"]["options"])
+        added = next(o for o in new if o["title"] == "2306 Off")
+        assert v3 is False or added["color"] == "#ffb3b3"
+        assert {o.get("id") for o in new if o["title"] == "2305 On"} != {None}   # existing options kept with ids
+
+        sent = {u["Id"]: u for u in noco.patches[0]}
         assert set(sent) == {1, 3}
         assert set(sent[1]) == {"Id", "Circuit Status", "Circuit Detail", "Circuit Last Change"}  # never Circuits etc.
-        assert sent[1]["Circuit Status"] == "On" and sent[1]["Circuit Last Change"].startswith("2023-11-14 22:13")
+        assert sent[1]["Circuit Status"] == "Mixed" and sent[1]["Circuit Detail"] == "2305 On,2306 Off"
         assert sent[3] == {"Id": 3, "Circuit Status": None, "Circuit Detail": None, "Circuit Last Change": None}
 
-        assert await n.sync(lookup) == 0                       # nothing changed: nothing sent
-        lookup["1218"] = ckt("1218", "off", 1_700_000_900)
+        assert await n.sync(lookup) == 0                       # nothing changed: nothing sent, no meta calls
+        meta_calls = len(noco.meta_patches)
+        lookup["2306"] = ckt("2306", "on", 1_800_000_900)
         assert await n.sync(lookup) == 1
-        assert patches[-1][0]["Circuit Status"] == "Off"
+        assert noco.rows[1]["Circuit Detail"] == "2305 On,2306 On" and noco.rows[1]["Circuit Status"] == "On"
+        assert len(noco.meta_patches) == meta_calls + 1       # "2306 On" was a new option
+
+
+@pytest.mark.asyncio
+async def test_detail_compare_ignores_chip_order_and_list_form():
+    noco = FakeNoco([{"Id": 1, "Circuits": "2305,2306", "Circuit Status": "Mixed",
+                      "Circuit Detail": ["2306 Off", "2305 On"]}], choices=["2305 On", "2306 Off"])
+    async with httpx.AsyncClient(transport=httpx.MockTransport(noco.handler)) as c:
+        n = NocoClient("https://noco.example", "tok", "T", c, base_id="B", **FIELDS)
+        n._sent_changed[1] = _iso(1_800_000_500)                # what it wrote last time (2306's change)
+        assert await n.sync(dict(LOOKUP)) == 0

@@ -1,8 +1,12 @@
 """NocoDB readback: live circuit status on rows that list circuits (e.g. the EIS Service Tasks table).
 
 Reads each row's circuits column (free text such as "1218" or "2305,2306") and writes three columns
-this service owns: a status summary, per-circuit detail and the last change time. No other column
-is ever written, and only rows whose readback changed are sent.
+this service owns:
+  - status:  one-word summary (SingleSelect): On / Off / Tripped / Mixed / Offline / Not monitored
+  - detail:  one chip per circuit (MultiSelect), e.g. "2305 On", "2306 Off", coloured by status
+  - changed: when the most recently changed of those circuits last changed (DateTime)
+No other column is ever written, and only rows whose readback changed are sent. Chip options for the
+detail column are added to the column (with the status colour) before they are first used.
 """
 import logging
 import re
@@ -17,6 +21,10 @@ log = logging.getLogger(__name__)
 
 CIRCUIT_RE = re.compile(r"(?<!\d)(\d{4})(?!\d)")  # 4-digit PPCC ids anywhere in the text
 LABEL = {"on": "On", "off": "Off", "tripped": "Tripped", "offline": "Offline", "empty": "Empty"}
+NOT_MONITORED = "Not monitored"
+# chip colours by the status word at the end of the chip ("2305 On"); same as the Circuit Status column
+CHIP_COLOR = {"On": "#9fe8b5", "Off": "#ffb3b3", "Tripped": "#ff7a7a", "Offline": "#ffd98a",
+              "Empty": "#eeeeee", NOT_MONITORED: "#eeeeee"}
 PAGE = 1000
 BATCH = 100
 
@@ -30,15 +38,23 @@ def parse_circuits(text: Any) -> list[str]:
     return out
 
 
-def readback(ids: list[str], lookup: dict[str, Circuit]) -> tuple[str | None, str | None, float | None]:
-    """(summary, detail, last change) for a row's circuits; all None when the row lists none."""
+def chip(cid: str, lookup: dict[str, Circuit]) -> str:
+    c = lookup.get(cid)
+    return f"{cid} {LABEL.get(c.status, c.status) if c else NOT_MONITORED}"
+
+
+def chip_color(title: str) -> str:
+    return next((col for word, col in CHIP_COLOR.items() if title.endswith(" " + word)), "#eeeeee")
+
+
+def readback(ids: list[str], lookup: dict[str, Circuit]) -> tuple[str | None, list[str], float | None]:
+    """(summary, chips, last change) for a row's circuits; (None, [], None) when the row lists none."""
     if not ids:
-        return None, None, None
+        return None, [], None
+    chips = [chip(i, lookup) for i in ids]
     known = [lookup[i] for i in ids if i in lookup]
-    detail = " · ".join(f"{i} {LABEL.get(lookup[i].status, lookup[i].status) if i in lookup else 'not monitored'}"
-                        for i in ids)
     if not known:
-        return "Not monitored", detail, None
+        return NOT_MONITORED, chips, None
     statuses = {c.status for c in known}
     if "tripped" in statuses:
         summary = "Tripped"
@@ -51,23 +67,35 @@ def readback(ids: list[str], lookup: dict[str, Circuit]) -> tuple[str | None, st
     else:
         summary = "Mixed"
     changes = [c.changed_at for c in known if c.changed_at]
-    return summary, detail, (max(changes) if changes else None)
+    return summary, chips, (max(changes) if changes else None)
 
 
 def _iso(ts: float | None) -> str | None:
     return datetime.fromtimestamp(ts, timezone.utc).strftime("%Y-%m-%d %H:%M:%S+00:00") if ts else None
 
 
+def _chips_of(value: Any) -> list[str]:
+    """A MultiSelect cell as returned by the API ("a,b" or a list) -> sorted chip titles."""
+    if not value:
+        return []
+    items = value if isinstance(value, list) else str(value).split(",")
+    return sorted(s.strip() for s in items if str(s).strip())
+
+
 class NocoClient:
     def __init__(self, base_url: str, token: str, table_id: str, client: httpx.AsyncClient, *,
-                 circuits_field: str, status_field: str, detail_field: str, changed_field: str):
-        self.url = f"{base_url.rstrip('/')}/api/v2/tables/{table_id}/records"
+                 circuits_field: str, status_field: str, detail_field: str, changed_field: str, base_id: str = ""):
+        self.base = base_url.rstrip("/")
+        self.table_id, self.base_id = table_id, base_id
+        self.url = f"{self.base}/api/v2/tables/{table_id}/records"
         self.headers = {"xc-token": token}
         self.client = client
         self.f_circuits, self.f_status, self.f_detail, self.f_changed = (
             circuits_field, status_field, detail_field, changed_field)
         self._sent_changed: dict[Any, str | None] = {}  # row Id -> last change value we wrote
+        self._choices: set[str] | None = None            # chip options the detail column has
 
+    # ---- rows ----------------------------------------------------------
     async def fetch_rows(self) -> list[dict[str, Any]]:
         rows: list[dict[str, Any]] = []
         fields = ",".join(["Id", self.f_circuits, self.f_status, self.f_detail])
@@ -86,17 +114,76 @@ class NocoClient:
         """Rows whose readback differs from what's in NocoDB (or from what we last wrote)."""
         updates = []
         for row in rows:
-            status, detail, changed = readback(parse_circuits(row.get(self.f_circuits)), lookup)
+            status, chips, changed = readback(parse_circuits(row.get(self.f_circuits)), lookup)
             changed_iso = _iso(changed)
             rid = row["Id"]
-            if (row.get(self.f_status) or None) == status and (row.get(self.f_detail) or None) == detail \
+            if (row.get(self.f_status) or None) == status and _chips_of(row.get(self.f_detail)) == sorted(chips) \
                     and (status is None or self._sent_changed.get(rid, "?") == changed_iso):
                 continue
-            updates.append({"Id": rid, self.f_status: status, self.f_detail: detail, self.f_changed: changed_iso})
+            updates.append({"Id": rid, self.f_status: status, self.f_detail: ",".join(chips) or None,
+                            self.f_changed: changed_iso})
         return updates
+
+    # ---- chip options on the detail column ------------------------------
+    # NocoDB rejects select values that aren't options of the column, so missing chips are added
+    # first, coloured by status. v3 field API (needs NOCODB_BASE_ID), else the v2 column API.
+    async def _options_v3(self) -> tuple[list[dict[str, Any]], Any] | None:
+        if not self.base_id:
+            return None
+        r = await self.client.get(f"{self.base}/api/v3/meta/bases/{self.base_id}/tables/{self.table_id}",
+                                  headers=self.headers, timeout=30)
+        if r.status_code == 404:
+            return None
+        r.raise_for_status()
+        field = next((f for f in r.json().get("fields", []) if f.get("title") == self.f_detail), None)
+        if field is None:
+            raise RuntimeError(f"NocoDB column {self.f_detail!r} not found")
+        choices = [{k: c[k] for k in ("id", "title", "color") if k in c}
+                   for c in (field.get("options") or {}).get("choices", [])]
+
+        async def save(new: list[dict[str, Any]]) -> httpx.Response:
+            return await self.client.patch(f"{self.base}/api/v3/meta/bases/{self.base_id}/fields/{field['id']}",
+                                           headers=self.headers, timeout=30,
+                                           json={"title": field["title"], "type": field.get("type", "MultiSelect"),
+                                                 "options": {"choices": choices + new}})
+        return choices, save
+
+    async def _options_v2(self) -> tuple[list[dict[str, Any]], Any]:
+        r = await self.client.get(f"{self.base}/api/v2/meta/tables/{self.table_id}", headers=self.headers, timeout=30)
+        r.raise_for_status()
+        col = next((c for c in r.json().get("columns", []) if c.get("title") == self.f_detail), None)
+        if col is None:
+            raise RuntimeError(f"NocoDB column {self.f_detail!r} not found")
+        options = list((col.get("colOptions") or {}).get("options") or [])
+
+        async def save(new: list[dict[str, Any]]) -> httpx.Response:
+            start = max((o.get("order") or 0 for o in options), default=0)
+            body = {k: v for k, v in col.items() if k in ("title", "column_name", "uidt", "dt", "meta", "description")}
+            body["colOptions"] = {"options": options + [{**n, "order": start + i + 1} for i, n in enumerate(new)]}
+            return await self.client.patch(f"{self.base}/api/v2/meta/columns/{col['id']}",
+                                           headers=self.headers, json=body, timeout=30)
+        return options, save
+
+    async def ensure_choices(self, titles: set[str]) -> None:
+        if self._choices is not None and titles <= self._choices:
+            return
+        found = await self._options_v3() or await self._options_v2()
+        existing, save = found
+        have = {o.get("title") for o in existing}
+        missing = sorted(titles - have)
+        if missing:
+            r = await save([{"title": m, "color": chip_color(m)} for m in missing])
+            if r.status_code >= 400:
+                self._choices = None
+                raise httpx.HTTPStatusError(f"NocoDB: couldn't add chip options {missing[:5]}: {r.status_code} {r.text[:200]}",
+                                            request=r.request, response=r)
+            log.info("nocodb: added %d chip options", len(missing))
+        self._choices = have | set(missing)
 
     async def sync(self, lookup: dict[str, Circuit]) -> int:
         updates = self.plan(await self.fetch_rows(), lookup)
+        if updates:
+            await self.ensure_choices({t for u in updates for t in (u[self.f_detail] or "").split(",") if t})
         for i in range(0, len(updates), BATCH):
             chunk = updates[i:i + BATCH]
             r = await self.client.patch(self.url, headers=self.headers, json=chunk, timeout=30)

@@ -161,12 +161,13 @@ When `NOCODB_API_TOKEN` and `NOCODB_TABLE_ID` are set, the service reads the `Ci
 | Column | Type | Shows |
 |---|---|---|
 | `Circuit Status` | Single select | `On`, `Off`, `Tripped` (any circuit tripped), `Offline` (a panel is unreachable), `Mixed` (some on, some off), or `Not monitored` (the panel isn't configured here). |
-| `Circuit Detail` | Text | each circuit's status, e.g. `2305 On · 2306 Off` |
+| `Circuit Detail` | Multi-select | one chip per circuit, e.g. `2305 On`, `2306 Off`, coloured by status (green on, red off or tripped, amber offline). The service adds each chip option to the column, with its colour, before first using it. That needs `NOCODB_BASE_ID` for the v3 field API; without it, the service falls back to the v2 column API. |
 | `Circuit Last Change` | DateTime (New York) | when the most recently changed of those circuits last changed status |
 
 - **Writes are minimal.** Only rows whose readback changed are written, and only those three columns. Clearing a row's `Circuits` clears its readback.
 - **Startup:** the first sync waits until every enabled panel has been polled, so rows don't flash `Not monitored` on startup.
 - **Header pill:** the dashboard header shows a "NocoDB synced" pill, or the error if a sync fails.
+- **Clearing on edit:** the NocoDB automation **"Clear circuit readback when Circuits changes"** (in the base's Automations) blanks the three columns as soon as someone edits `Circuits`, so an old reading is never shown against new circuits. The service refills them on its next sync (every 15 s by default). The automation has to be switched on in NocoDB.
 - **Column names** are configurable (`NOCODB_*_FIELD`), and so is the table (`NOCODB_TABLE_ID`).
 
 ## Usage history
