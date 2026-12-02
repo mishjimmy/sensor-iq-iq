@@ -78,7 +78,7 @@ async def no_stale_assets(request, call_next):
         # live data and generated reports: never cache. Cloudflare caches *.pdf by default and kept
         # serving the first report generated for a given URL.
         response.headers["Cache-Control"] = "no-store"
-    elif path.startswith("/static/") or path in ("/", "/panels", "/stats", "/reports"):
+    elif path.startswith("/static/") or path in ("/", "/panels", "/stats", "/reports", "/lookup"):
         response.headers["Cache-Control"] = "no-cache"
     return response
 app.mount("/static", StaticFiles(directory=STATIC), name="static")
@@ -108,6 +108,11 @@ async def index():
 @app.get("/panels", include_in_schema=False)
 async def panels_page():
     return HTMLResponse(_page("panels.html"))
+
+
+@app.get("/lookup", include_in_schema=False)
+async def lookup_page():
+    return HTMLResponse(_page("lookup.html"))
 
 
 @app.get("/reports", include_in_schema=False)

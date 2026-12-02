@@ -72,6 +72,8 @@ function estTip(c) {
 function matches(c, panel, f) {
   if (f.tripped && c.status !== "tripped") return false;
   if (!f.q) return true;
+  // digits only: circuit number prefix ("1218", "12" = all of panel 12); slot number if unmapped
+  if (/^\d+$/.test(f.q)) return c.circuit ? c.circuit.startsWith(f.q) : String(c.slot) === f.q;
   const i = info(c);
   const hay = [c.circuit, "slot " + c.slot, panel.name, panel.room, i && i.rooms.join(" "), i && (i.anchors || []).join(" "), i && i.load_types]
     .filter(Boolean).join(" ").toLowerCase();
@@ -190,8 +192,19 @@ function slotTile(c, p, f, side) {
   // like a printed panel schedule: circuit numbers sit next to the centre bus, descriptions on the outside
   const parts = [el("span", { class: "room", text: rooms }), el("span", { class: "amps", text: amps }),
     el("span", { class: "id", text: c.circuit || "S" + c.slot })];
-  return el("div", { class: `slot ${side} ${c.status}${cls}${matches(c, p.panel, f) ? "" : " dim"}`, title: tip, style },
+  const tile = el("div", { class: `slot ${side} ${c.status}${cls}${matches(c, p.panel, f) ? "" : " dim"} link`, title: tip, style },
     side === "left" ? parts : parts.reverse());
+  tile.addEventListener("click", () => { location.href = lookupHref(c, p.panel); });
+  return tile;
+}
+
+const lookupHref = (c, panel) => c.circuit ? `/lookup?c=${encodeURIComponent(c.circuit)}`
+  : `/lookup?ip=${encodeURIComponent(panel.ip)}&slot=${c.slot}`;
+
+// while filtering: just the matching circuits, in slot order (no relay layout to keep aligned)
+function filteredSlots(p, f) {
+  const hits = p.circuits.filter((c) => !c.pole_of && c.status !== "empty" && matches(c, p.panel, f));
+  return hits.length ? el("div", { class: "slots filtered" }, hits.map((c) => slotTile(c, p, f, "right"))) : null;
 }
 
 // two columns like a relay panel: odd slots down the left, even slots down the right
@@ -221,7 +234,12 @@ function renderPanels(f) {
       el("a", { href: "/panels", text: "Add a panel" }), " or edit panels.yaml."));
     return;
   }
-  $("#view-panels").replaceChildren(...list.map((p) => {
+  const filtering = Boolean(f.q || f.tripped);
+  let hitCount = 0;
+  const cards = list.map((p) => {
+    const body = filtering ? filteredSlots(p, f) : panelSchedule(p, f);
+    if (!body) return null;  // filtering and nothing on this panel matches: hide the whole panel
+    hitCount += filtering ? body.childElementCount : 0;
     const pn = p.panel, s = p.summary, inf = p.info || {};
     const status = !pn.enabled ? ["", "disabled"] : !p.polled ? ["", "waiting"] : p.online ? ["ok", "online"] : ["bad", "offline"];
     const meta = [pn.room, pn.ip, pn.grist_panel != null ? `Grist panel ${pn.grist_panel}` : "no Grist panel",
@@ -236,10 +254,19 @@ function renderPanels(f) {
           s.counts.tripped ? el("span", { class: "trip", text: `${s.counts.tripped} tripped` }) : null,
           et && et.est ? el("span", { class: "est" + (et.over ? " over" : ""), title: "Circuits that are on and have a fixture-schedule estimate",
             text: `on: ${fmtW(et.actual)} of ${fmtW(et.est)} est (${et.pct}%)${et.over ? ` · ${et.over} over` : ""}` }) : null)),
-      errs.length && p.online ? el("details", { class: "card-errors" }, el("summary", { text: `${errs.length} panel alert(s)` }),
+      errs.length && p.online && !filtering ? el("details", { class: "card-errors" }, el("summary", { text: `${errs.length} panel alert(s)` }),
         el("div", { text: errs.join(" · ") })) : null,
-      panelSchedule(p, f));
-  }));
+      body);
+  }).filter(Boolean);
+  if (filtering && !cards.length) {
+    $("#view-panels").replaceChildren(el("div", { class: "empty-state" },
+      f.q ? `No circuits match "${f.q}"` : "No tripped circuits", f.panel ? " on this panel." : "."));
+    return;
+  }
+  const note = filtering ? el("div", { class: "filter-note muted" },
+    `${hitCount} circuit${hitCount === 1 ? "" : "s"} match`, f.q ? ` "${f.q}"` : "", f.tripped ? " (tripped only)" : "",
+    " · ", el("a", { href: "/lookup" + (f.q ? "?q=" + encodeURIComponent(f.q) : ""), text: "open in lookup" })) : null;
+  $("#view-panels").replaceChildren(...[note, ...cards].filter(Boolean));
 }
 
 // ---- rooms view ------------------------------------------------------------
@@ -388,6 +415,7 @@ try {
 // bookmarkable: /?view=rooms&group=anchor
 const params = new URLSearchParams(location.search);
 if (["panels", "rooms"].includes(params.get("view"))) view = params.get("view");
+if (params.has("q")) $("#q").value = params.get("q");
 if (GROUPS[params.get("group")]) roomsUI.group = params.get("group");
 document.querySelectorAll(".tabs button").forEach((b) => {
   b.classList.toggle("active", b.dataset.view === view);

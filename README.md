@@ -166,6 +166,14 @@ Limitations:
 - History starts when the service starts. Nothing is backfilled.
 - `/stats?range=7d` (or `6h`, `24h`, `30d`) links straight to a range.
 
+## Circuit lookup
+
+`/lookup` shows one circuit at a time. Type a circuit number and it updates live: status, current, power, load, rooms, estimate and last change.
+- **Links:** `/lookup?c=1218` opens a circuit directly. For a panel without a Grist number, use `/lookup?ip=10.64.41.205&slot=3`.
+- **From the dashboard:** clicking any circuit opens it here.
+- **Searching:** an all-digit search matches circuit numbers from the start, so `12` finds every circuit on panel 12 and `1218` finds exactly that one. This is true on the dashboard filter too. Other text searches rooms, anchors, loads and panel names.
+- **Dashboard filtering:** while a filter is active, the dashboard shows only the matching circuits and hides panels with no matches.
+
 ## API
 
 - `GET /api/state`: full JSON snapshot
