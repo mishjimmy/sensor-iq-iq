@@ -86,6 +86,9 @@ WantedBy=multi-user.target
 | Variable | Default | Notes |
 |---|---|---|
 | `GRIST_API_KEY` | *(blank)* | Grist → Profile → API key. Needs edit access to the doc. If blank, sync is off and the dashboard still works. |
+| `NOCODB_API_TOKEN` | NocoDB API token (Account settings, Tokens) with edit access to the base. Blank turns the NocoDB readback off. | blank |
+| `NOCODB_TABLE_ID` | Table to write the readback to (Tasks = `m3txtf9qget2r1l`) | blank |
+| `NOCODB_URL` | NocoDB host | `https://app.nocodb.com` |
 | `GRIST_SERVER` | *(blank)* | Grist base URL, e.g. `https://grist.example.com` or `https://grist.example.com/o/eisv2` |
 | `GRIST_DOC_ID` | `hvoLt8XVgH1nGhrV7KAH6B` | EIS OVERALL [UPDATED] |
 | `GRIST_SYNC_INTERVAL_S` | 30 | Push period. Only changed circuits are sent. |
@@ -150,6 +153,21 @@ The estimate counts rated wattage at full output, so dimmed loads read below 100
 Where it shows:
 - **Dashboard:** turn on **Actual vs estimate** (or open `/?est=1`). Each circuit shows actual W / estimated W with a ratio bar. The panel cards and header show totals for circuits that are on.
 - **Stats page:** the **Actual vs estimated load** card plots each circuit's peak (or average-while-on) draw against its estimate, with a table view. A KPI tile counts circuits over their estimate.
+
+## NocoDB readback (MW EIS Service Tasks)
+
+When `NOCODB_API_TOKEN` and `NOCODB_TABLE_ID` are set, the service reads the `Circuits` column of every row in the Tasks table every 30 seconds. The column is free text such as `1218` or `2305,2306`. It then fills in three columns it owns:
+
+| Column | Type | Shows |
+|---|---|---|
+| `Circuit Status` | Single select | `On`, `Off`, `Tripped` (any circuit tripped), `Offline` (a panel is unreachable), `Mixed` (some on, some off), or `Not monitored` (the panel isn't configured here). |
+| `Circuit Detail` | Text | each circuit's status, e.g. `2305 On · 2306 Off` |
+| `Circuit Last Change` | DateTime (New York) | when the most recently changed of those circuits last changed status |
+
+- **Writes are minimal.** Only rows whose readback changed are written, and only those three columns. Clearing a row's `Circuits` clears its readback.
+- **Startup:** the first sync waits until every enabled panel has been polled, so rows don't flash `Not monitored` on startup.
+- **Header pill:** the dashboard header shows a "NocoDB synced" pill, or the error if a sync fails.
+- **Column names** are configurable (`NOCODB_*_FIELD`), and so is the table (`NOCODB_TABLE_ID`).
 
 ## Usage history
 

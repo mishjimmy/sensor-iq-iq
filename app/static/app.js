@@ -115,6 +115,13 @@ function renderStats() {
   else if (g.error) gp.replaceChildren(el("span", { class: "dot bad" }), "Grist: " + g.error.slice(0, 60));
   else gp.replaceChildren(el("span", { class: "dot ok" }), "Grist synced " + ago(g.last_sync));
   if (g.error) gp.title = g.error;
+  const n = state.nocodb, np = $("#nocodb");
+  np.hidden = !n || !n.enabled;  // only shown when configured
+  if (n && n.enabled) {
+    if (n.error) np.replaceChildren(el("span", { class: "dot bad" }), "NocoDB: " + n.error.slice(0, 60));
+    else np.replaceChildren(el("span", { class: n.last_sync ? "dot ok" : "dot" }), n.last_sync ? "NocoDB synced " + ago(n.last_sync) : "NocoDB waiting");
+    np.title = n.error || "";
+  }
 
   const banners = [];
   if (state.registry_error) banners.push(el("div", { class: "banner err" }, "panels.yaml has an error (using last good config): ", state.registry_error));

@@ -11,6 +11,7 @@ from . import sensoriq
 from .grist import GristClient, circuit_fields
 from .history import History, Sample
 from .model import Circuit, normalise_outputs, offline_circuits, summarise
+from .nocodb import NocoClient
 from .registry import Panel, Registry
 from .settings import Settings
 
@@ -72,6 +73,11 @@ class Monitor:
         self.client = httpx.AsyncClient()
         self.grist = (GristClient(settings.grist_server, settings.grist_doc_id, settings.grist_api_key, self.client)
                       if settings.grist_enabled else None)
+        self.nocodb = (NocoClient(settings.nocodb_url, settings.nocodb_api_token, settings.nocodb_table_id, self.client,
+                                  circuits_field=settings.nocodb_circuits_field, status_field=settings.nocodb_status_field,
+                                  detail_field=settings.nocodb_detail_field, changed_field=settings.nocodb_changed_field)
+                       if settings.nocodb_enabled else None)
+        self.nocodb_status: dict[str, Any] = {"enabled": settings.nocodb_enabled, "last_sync": None, "error": None}
         self._tasks: list[asyncio.Task] = []
         # (ip, slot) -> (status, since, known); "offline" is never recorded, so a panel outage
         # doesn't count as a circuit change
@@ -85,6 +91,8 @@ class Monitor:
         if self.grist:
             self._tasks.append(asyncio.create_task(self._grist_map_loop(), name="grist-map"))
             self._tasks.append(asyncio.create_task(self._grist_sync_loop(), name="grist-sync"))
+        if self.nocodb:
+            self._tasks.append(asyncio.create_task(self._nocodb_loop(), name="nocodb-sync"))
 
     async def stop(self) -> None:
         for t in self._tasks:
@@ -126,6 +134,7 @@ class Monitor:
             "circuit_info": {k: v for k, v in self.grist_map.items() if k in keys},
             "anchor_names": self.anchor_names,
             "grist": self.grist_status,
+            "nocodb": self.nocodb_status,
             "grist_panels": sorted({v["panel"] for v in self.grist_map.values() if v.get("panel")}),
             "registry_error": self.registry.load_error,
             "admin_enabled": bool(self.s.admin_token),
@@ -294,3 +303,28 @@ class Monitor:
                 self.grist_status["error"] = f"sync: {e}"[:300]
                 log.warning("grist sync failed: %s", e)
             await asyncio.sleep(self.s.grist_sync_interval_s)
+
+    # ---- NocoDB --------------------------------------------------------
+    def circuit_lookup(self) -> dict[str, Circuit]:
+        return {c.circuit: c for st in self.states.values() if st.panel.enabled for c in st.circuits if c.circuit}
+
+    async def sync_nocodb(self) -> int | None:
+        # wait until every enabled panel has been polled once, so nothing reads "Not monitored" at startup
+        if not all(st.polled for st in self.states.values() if st.panel.enabled):
+            return None
+        n = await self.nocodb.sync(self.circuit_lookup())
+        self.nocodb_status["last_sync"] = time.time()
+        self.nocodb_status["error"] = None
+        return n
+
+    async def _nocodb_loop(self) -> None:
+        await asyncio.sleep(min(10, self.s.nocodb_sync_interval_s))
+        while True:
+            try:
+                n = await self.sync_nocodb()
+                if n:
+                    log.info("nocodb: updated %d rows", n)
+            except Exception as e:
+                self.nocodb_status["error"] = f"{e}"[:300]
+                log.warning("nocodb sync failed: %s", e)
+            await asyncio.sleep(self.s.nocodb_sync_interval_s)

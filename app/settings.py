@@ -14,6 +14,16 @@ class Settings(BaseSettings):
     grist_sync_interval_s: float = 30
     grist_map_refresh_s: float = 600
 
+    # NocoDB readback (e.g. MW EIS Service Tasks -> Tasks): blank token or table = off
+    nocodb_url: str = "https://app.nocodb.com"
+    nocodb_api_token: str = ""
+    nocodb_table_id: str = ""
+    nocodb_sync_interval_s: float = 30
+    nocodb_circuits_field: str = "Circuits"
+    nocodb_status_field: str = "Circuit Status"
+    nocodb_detail_field: str = "Circuit Detail"
+    nocodb_changed_field: str = "Circuit Last Change"
+
     # Panels
     panels_file: str = "panels.yaml"
     poll_interval_s: float = 5
@@ -28,6 +38,10 @@ class Settings(BaseSettings):
     admin_token: str = ""
     host: str = "0.0.0.0"
     port: int = 8080
+
+    @property
+    def nocodb_enabled(self) -> bool:
+        return bool(self.nocodb_url and self.nocodb_api_token and self.nocodb_table_id)
 
     @property
     def grist_enabled(self) -> bool:
