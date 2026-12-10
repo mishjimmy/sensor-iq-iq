@@ -210,3 +210,24 @@ async def test_hook_route_token_and_write(tmp_path):
     assert noco.rows[3]["Circuit Detail"] == "4101 Not monitored"
     await mon.nocodb.client.aclose()
     await mon.client.aclose()
+
+
+@pytest.mark.asyncio
+async def test_fetch_rows_pages_by_what_nocodb_returns():
+    rows = [{"Id": i, "Circuits": "", "Circuit Detail": None} for i in range(1, 6)]
+    offsets = []
+
+    def handler(req: httpx.Request):
+        off = int(req.url.params["offset"])
+        offsets.append(off)
+        if off >= len(rows):
+            return httpx.Response(422, json={"msg": "Offset value exceeds the total number of records"})
+        page = rows[off:off + 2]  # server caps page size at 2 whatever limit we ask for
+        return httpx.Response(200, json={"list": page, "pageInfo": {
+            "totalRows": len(rows), "isLastPage": off + len(page) >= len(rows)}})
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as c:
+        n = NocoClient("https://noco.example", "tok", "T", c, **{**FIELDS, "status_field": ""})
+        got = await n.fetch_rows()
+    assert [r["Id"] for r in got] == [1, 2, 3, 4, 5]
+    assert offsets == [0, 2, 4]

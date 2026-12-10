@@ -117,10 +117,13 @@ class NocoClient:
                                       params={"fields": fields, "limit": PAGE, "offset": offset})
             r.raise_for_status()
             body = r.json()
-            rows += body.get("list", [])
-            if (body.get("pageInfo") or {}).get("isLastPage", True) or not body.get("list"):
+            page = body.get("list", [])
+            rows += page
+            info = body.get("pageInfo") or {}
+            # NocoDB caps the page size (Cloud returns fewer than `limit`), so step by what came back
+            if not page or info.get("isLastPage", True) or len(rows) >= (info.get("totalRows") or float("inf")):
                 return rows
-            offset += PAGE
+            offset += len(page)
 
     def plan(self, rows: list[dict[str, Any]], lookup: dict[str, Circuit]) -> list[dict[str, Any]]:
         """Rows whose readback differs from what's in NocoDB (or from what we last wrote)."""
