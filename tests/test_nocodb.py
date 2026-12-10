@@ -144,3 +144,69 @@ async def test_without_status_column_only_detail_and_change_are_read_and_written
     assert seen[0] == "Id,Circuits,Circuit Detail"
     assert noco.patches[0] == [{"Id": 1, "Circuit Detail": "1126 On,1213 Tripped",
                                 "Circuit Last Change": _iso(1_800_000_100)}]
+
+
+@pytest.mark.asyncio
+async def test_api_budget_rows_cached_and_no_calls_when_nothing_changed():
+    noco = FakeNoco([{"Id": 1, "Circuits": "2305", "Circuit Detail": None}], choices=["2305 On", "2305 Off"])
+    lookup = {"2305": ckt("2305", "on", 1_800_000_000)}
+    async with httpx.AsyncClient(transport=httpx.MockTransport(noco.handler)) as c:
+        n = NocoClient("https://noco.example", "tok", "T", c, base_id="B", refresh_s=600, **{**FIELDS, "status_field": ""})
+        assert await n.sync(lookup, now=1000) == 1          # read rows + meta read (options) + 1 write
+        first = n.calls
+        for t in range(1060, 1600, 60):                     # quiet for 9 minutes: zero calls
+            assert await n.sync(lookup, now=t) == 0
+        assert n.calls == first
+        lookup["2305"] = ckt("2305", "off", 1_800_000_900)   # a change: just one PATCH, no re-read
+        assert await n.sync(lookup, now=1590) == 1
+        assert n.calls == first + 1
+        assert noco.rows[1]["Circuit Detail"] == "2305 Off"
+        await n.sync(lookup, now=1000 + 600)                 # refresh interval passed: one re-read
+        assert n.calls == first + 2
+
+
+@pytest.mark.asyncio
+async def test_update_row_writes_just_that_row_in_one_call():
+    noco = FakeNoco([{"Id": 7, "Circuits": "1218", "Circuit Detail": "1218 On"}], choices=["1218 On", "2305 On"])
+    lookup = {"1218": ckt("1218", "on", 1_800_000_000), "2305": ckt("2305", "on", 1_800_000_200)}
+    async with httpx.AsyncClient(transport=httpx.MockTransport(noco.handler)) as c:
+        n = NocoClient("https://noco.example", "tok", "T", c, base_id="B", **{**FIELDS, "status_field": ""})
+        await n.sync(lookup, now=0)                          # cache warm
+        before = n.calls
+        out = await n.update_row(7, "2305", lookup)          # Circuits edited 1218 -> 2305
+        assert out["detail"] == ["2305 On"]
+        assert n.calls == before + 1                         # one PATCH; options already cached
+        assert noco.rows[7]["Circuit Detail"] == "2305 On"
+        assert await n.sync(lookup, now=10) == 0             # cache knows: nothing more to send
+        assert n.calls == before + 1
+
+
+@pytest.mark.asyncio
+async def test_hook_route_token_and_write(tmp_path):
+    from fastapi import FastAPI
+
+    from app.poller import Monitor
+    from app.registry import Registry
+    from app.routes import router
+    from app.settings import Settings
+
+    f = tmp_path / "panels.yaml"
+    f.write_text("panels: []\n")
+    s = Settings(_env_file=None, panels_file=str(f), nocodb_api_token="tok", nocodb_table_id="T",
+                 nocodb_url="https://noco.example", nocodb_hook_token="secret")
+    app = FastAPI()
+    app.include_router(router)
+    app.state.settings = s
+    mon = Monitor(s, Registry(f))
+    noco = FakeNoco([{"Id": 3, "Circuits": "", "Circuit Detail": None}], choices=["4101 Not monitored"])
+    mon.nocodb.client = httpx.AsyncClient(transport=httpx.MockTransport(noco.handler))
+    app.state.monitor = mon
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://t") as c:
+        assert (await c.post("/api/nocodb/hook", json={"id": 3, "circuits": "4101"})).status_code == 401
+        assert (await c.post("/api/nocodb/hook", json={"id": 3}, headers={"X-Hook-Token": "nope"})).status_code == 401
+        assert (await c.post("/api/nocodb/hook", json={"x": 1}, headers={"X-Hook-Token": "secret"})).status_code == 400
+        r = await c.post("/api/nocodb/hook", json={"id": 3, "circuits": "4101"}, headers={"X-Hook-Token": "secret"})
+        assert r.status_code == 200 and r.json()["detail"] == ["4101 Not monitored"]
+    assert noco.rows[3]["Circuit Detail"] == "4101 Not monitored"
+    await mon.nocodb.client.aclose()
+    await mon.client.aclose()

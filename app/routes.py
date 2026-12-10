@@ -147,6 +147,27 @@ async def list_panels(request: Request) -> dict[str, Any]:
             "grist_panels": sorted({v["panel"] for v in mon.grist_map.values() if v.get("panel")})}
 
 
+@router.post("/nocodb/hook")
+async def nocodb_hook(request: Request, x_hook_token: str | None = Header(None)) -> dict[str, Any]:
+    """Called by the NocoDB automation when a task's Circuits changes (or a task is created).
+
+    Body: {"id": <row id>, "circuits": "<the Circuits text>"}. Writes that row's readback right away.
+    Protected by NOCODB_HOOK_TOKEN (header X-Hook-Token). Only writes the readback columns in NocoDB;
+    never touches a panel."""
+    mon = _monitor(request)
+    expected = request.app.state.settings.nocodb_hook_token
+    if not mon.nocodb or not expected:
+        raise HTTPException(503, "NocoDB hook is off (set NOCODB_API_TOKEN, NOCODB_TABLE_ID and NOCODB_HOOK_TOKEN)")
+    if not x_hook_token or not secrets.compare_digest(x_hook_token, expected):
+        raise HTTPException(401, "Invalid hook token")
+    try:
+        body = await request.json()
+        row_id = int(body["id"])
+    except Exception:
+        raise HTTPException(400, 'Expected JSON {"id": <row id>, "circuits": "<text>"}')
+    return await mon.nocodb_row_changed(row_id, str(body.get("circuits") or ""))
+
+
 @router.post("/panels", status_code=201)
 async def add_panel(request: Request, body: dict[str, Any], x_admin_token: str | None = Header(None)):
     _require_admin(request, x_admin_token)

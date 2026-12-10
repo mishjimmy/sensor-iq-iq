@@ -19,7 +19,9 @@ class Settings(BaseSettings):
     nocodb_api_token: str = ""
     nocodb_table_id: str = ""
     nocodb_base_id: str = ""  # lets the service add chip options via the v3 field API
-    nocodb_sync_interval_s: float = 15
+    nocodb_sync_interval_s: float = 5    # after a status change, wait this long so a burst goes in one write
+    nocodb_refresh_s: float = 3600       # safety re-read of the task rows (edits arrive via the hook)
+    nocodb_hook_token: str = ""          # shared secret for POST /api/nocodb/hook (blank = hook off)
     nocodb_circuits_field: str = "Circuits"
     nocodb_status_field: str = ""  # optional one-word summary column (e.g. "Circuit Status"); blank = not used
     nocodb_detail_field: str = "Circuit Detail"

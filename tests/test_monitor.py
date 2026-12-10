@@ -108,3 +108,25 @@ async def test_last_change_tracking_survives_outage_and_restart(tmp_path):
     assert c16.changed_at == changed and c16.change_known
     await m2.client.aclose()
     h.close()
+
+
+@pytest.mark.asyncio
+async def test_status_change_wakes_nocodb_writer(tmp_path):
+    import copy
+    outputs = copy.deepcopy(OUTPUTS)
+
+    def handler(req: httpx.Request):
+        if req.url.host != "10.0.0.12":
+            raise httpx.ConnectTimeout("down")
+        return httpx.Response(200, json=INFO if req.url.path == "/api/info" else outputs)
+
+    m = make_monitor(tmp_path, handler)
+    await m.poll_once()
+    assert m._noco_wake.is_set()                      # first sighting
+    m._noco_wake.clear()
+    await m.poll_once()
+    assert not m._noco_wake.is_set()                  # nothing changed: stays asleep, no API calls
+    next(o for o in outputs if o["slot"] == 16)["outputStatus"] = "off"
+    await m.poll_once()
+    assert m._noco_wake.is_set()                      # a status change wakes it
+    await m.client.aclose()

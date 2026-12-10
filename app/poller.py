@@ -76,9 +76,11 @@ class Monitor:
         self.nocodb = (NocoClient(settings.nocodb_url, settings.nocodb_api_token, settings.nocodb_table_id, self.client,
                                   circuits_field=settings.nocodb_circuits_field, status_field=settings.nocodb_status_field,
                                   detail_field=settings.nocodb_detail_field, changed_field=settings.nocodb_changed_field,
-                                  base_id=settings.nocodb_base_id)
+                                  base_id=settings.nocodb_base_id, refresh_s=settings.nocodb_refresh_s)
                        if settings.nocodb_enabled else None)
         self.nocodb_status: dict[str, Any] = {"enabled": settings.nocodb_enabled, "last_sync": None, "error": None}
+        self._noco_wake = asyncio.Event()             # set when any circuit's status changes
+        self._seen_status: dict[tuple[str, int], str] = {}
         self._tasks: list[asyncio.Task] = []
         # (ip, slot) -> (status, since, known); "offline" is never recorded, so a panel outage
         # doesn't count as a circuit change
@@ -191,6 +193,9 @@ class Monitor:
         changed = []
         for c in st.circuits:
             key = (st.panel.ip, c.slot)
+            if self._seen_status.get(key) != c.status:   # includes going offline / coming back
+                self._seen_status[key] = c.status
+                self._noco_wake.set()
             e = self.last_change.get(key)
             if c.status != "offline" and (e is None or e[0] != c.status):
                 # first sighting: the real change happened before we were watching
@@ -316,10 +321,21 @@ class Monitor:
         n = await self.nocodb.sync(self.circuit_lookup())
         self.nocodb_status["last_sync"] = time.time()
         self.nocodb_status["error"] = None
+        self.nocodb_status["api_calls"] = self.nocodb.calls
         return n
 
+    async def nocodb_row_changed(self, row_id: int, circuits: str) -> dict[str, Any]:
+        """A task's Circuits was edited in NocoDB (webhook): write its readback now."""
+        out = await self.nocodb.update_row(row_id, circuits, self.circuit_lookup())
+        self.nocodb_status["api_calls"] = self.nocodb.calls
+        self.nocodb_status["last_sync"] = time.time()
+        return out
+
     async def _nocodb_loop(self) -> None:
-        await asyncio.sleep(min(10, self.s.nocodb_sync_interval_s))
+        # Push model: sleep until a circuit's status changes (or the hourly safety re-read is due),
+        # wait a few seconds so circuits switching together go in one write, then sync.
+        # A quiet hour costs one API call; a status change costs one more.
+        await asyncio.sleep(10)
         while True:
             try:
                 n = await self.sync_nocodb()
@@ -328,4 +344,9 @@ class Monitor:
             except Exception as e:
                 self.nocodb_status["error"] = f"{e}"[:300]
                 log.warning("nocodb sync failed: %s", e)
-            await asyncio.sleep(self.s.nocodb_sync_interval_s)
+            self._noco_wake.clear()
+            try:
+                await asyncio.wait_for(self._noco_wake.wait(), timeout=self.s.nocodb_refresh_s)
+            except asyncio.TimeoutError:
+                pass
+            await asyncio.sleep(self.s.nocodb_sync_interval_s)  # coalesce a burst of changes

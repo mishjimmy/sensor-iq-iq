@@ -5,11 +5,17 @@ this service owns:
   - status:  optional one-word summary (SingleSelect): On / Off / Tripped / Mixed / Offline / Not monitored
   - detail:  one chip per circuit (MultiSelect), e.g. "2305 On", "2306 Off", coloured by status
   - changed: when the most recently changed of those circuits last changed (DateTime)
-No other column is ever written, and only rows whose readback changed are sent. Chip options for the
+No other column is ever written, and only rows whose readback changed are sent.
+
+API budget (NocoDB Cloud counts every call): the task rows are read once and kept in memory and
+re-read hourly as a safety net. Writes are pushed: the monitor syncs only when a circuit's status
+changes, working the changes out locally, so it's one PATCH per burst of changes. When someone edits a
+task's Circuits, a NocoDB automation calls POST /api/nocodb/hook and that row is written right away. Chip options for the
 detail column are added to the column (with the status colour) before they are first used.
 """
 import logging
 import re
+import time
 from datetime import datetime, timezone
 from typing import Any
 
@@ -84,7 +90,8 @@ def _chips_of(value: Any) -> list[str]:
 
 class NocoClient:
     def __init__(self, base_url: str, token: str, table_id: str, client: httpx.AsyncClient, *,
-                 circuits_field: str, status_field: str, detail_field: str, changed_field: str, base_id: str = ""):
+                 circuits_field: str, status_field: str, detail_field: str, changed_field: str, base_id: str = "",
+                 refresh_s: float = 600):
         self.base = base_url.rstrip("/")
         self.table_id, self.base_id = table_id, base_id
         self.url = f"{self.base}/api/v2/tables/{table_id}/records"
@@ -94,6 +101,10 @@ class NocoClient:
             circuits_field, status_field, detail_field, changed_field)
         self._sent_changed: dict[Any, str | None] = {}  # row Id -> last change value we wrote
         self._choices: set[str] | None = None            # chip options the detail column has
+        self.refresh_s = refresh_s
+        self._rows: list[dict[str, Any]] | None = None   # cached task rows (Id, circuits, our columns)
+        self._rows_at = 0.0
+        self.calls = 0                                   # API calls made since start (shown on the dashboard)
 
     # ---- rows ----------------------------------------------------------
     async def fetch_rows(self) -> list[dict[str, Any]]:
@@ -101,6 +112,7 @@ class NocoClient:
         fields = ",".join(f for f in ["Id", self.f_circuits, self.f_status, self.f_detail] if f)
         offset = 0
         while True:
+            self.calls += 1
             r = await self.client.get(self.url, headers=self.headers, timeout=30,
                                       params={"fields": fields, "limit": PAGE, "offset": offset})
             r.raise_for_status()
@@ -134,6 +146,7 @@ class NocoClient:
     async def _options_v3(self) -> tuple[list[dict[str, Any]], Any] | None:
         if not self.base_id:
             return None
+        self.calls += 1
         r = await self.client.get(f"{self.base}/api/v3/meta/bases/{self.base_id}/tables/{self.table_id}",
                                   headers=self.headers, timeout=30)
         if r.status_code == 404:
@@ -146,6 +159,7 @@ class NocoClient:
                    for c in (field.get("options") or {}).get("choices", [])]
 
         async def save(new: list[dict[str, Any]]) -> httpx.Response:
+            self.calls += 1
             return await self.client.patch(f"{self.base}/api/v3/meta/bases/{self.base_id}/fields/{field['id']}",
                                            headers=self.headers, timeout=30,
                                            json={"title": field["title"], "type": field.get("type", "MultiSelect"),
@@ -153,6 +167,7 @@ class NocoClient:
         return choices, save
 
     async def _options_v2(self) -> tuple[list[dict[str, Any]], Any]:
+        self.calls += 1
         r = await self.client.get(f"{self.base}/api/v2/meta/tables/{self.table_id}", headers=self.headers, timeout=30)
         r.raise_for_status()
         col = next((c for c in r.json().get("columns", []) if c.get("title") == self.f_detail), None)
@@ -164,6 +179,7 @@ class NocoClient:
             start = max((o.get("order") or 0 for o in options), default=0)
             body = {k: v for k, v in col.items() if k in ("title", "column_name", "uidt", "dt", "meta", "description")}
             body["colOptions"] = {"options": options + [{**n, "order": start + i + 1} for i, n in enumerate(new)]}
+            self.calls += 1
             return await self.client.patch(f"{self.base}/api/v2/meta/columns/{col['id']}",
                                            headers=self.headers, json=body, timeout=30)
         return options, save
@@ -184,15 +200,50 @@ class NocoClient:
             log.info("nocodb: added %d chip options", len(missing))
         self._choices = have | set(missing)
 
-    async def sync(self, lookup: dict[str, Circuit]) -> int:
-        updates = self.plan(await self.fetch_rows(), lookup)
+    async def update_row(self, row_id: int, circuits: str, lookup: dict[str, Circuit]) -> dict[str, Any]:
+        """Write one row's readback right away (its Circuits was just edited): one API call,
+        two if it needs new chip options. The cached copy of the row is updated too."""
+        status, chips, changed = readback(parse_circuits(circuits), lookup)
+        cached = next((x for x in self._rows or [] if x["Id"] == row_id), None)
+        if not chips and (cached is None or not cached.get(self.f_detail)):
+            return {"id": row_id, "circuits": [], "detail": [], "status": None, "skipped": True}  # nothing to write
+        update = {"Id": row_id, self.f_detail: ",".join(chips) or None, self.f_changed: _iso(changed)}
+        if self.f_status:
+            update[self.f_status] = status
+        if chips:
+            await self.ensure_choices(set(chips))
+        self.calls += 1
+        r = await self.client.patch(self.url, headers=self.headers, json=[update], timeout=30)
+        if r.status_code >= 400:
+            raise httpx.HTTPStatusError(f"NocoDB update failed: {r.status_code} {r.text[:300]}",
+                                        request=r.request, response=r)
+        self._sent_changed[row_id] = update[self.f_changed]
+        if self._rows is not None:
+            row = next((x for x in self._rows if x["Id"] == row_id), None)
+            if row is None:  # a new task
+                row = {"Id": row_id}
+                self._rows.append(row)
+            row.update({self.f_circuits: circuits, **{k: v for k, v in update.items() if k != "Id"}})
+        return {"id": row_id, "circuits": parse_circuits(circuits), "detail": chips, "status": status}
+
+    async def sync(self, lookup: dict[str, Circuit], now: float | None = None) -> int:
+        now = time.time() if now is None else now
+        if self._rows is None or now - self._rows_at >= self.refresh_s:
+            self._rows, self._rows_at = await self.fetch_rows(), now
+        updates = self.plan(self._rows, lookup)
         if updates:
             await self.ensure_choices({t for u in updates for t in (u[self.f_detail] or "").split(",") if t})
+        by_id = {r["Id"]: r for r in self._rows}
         for i in range(0, len(updates), BATCH):
             chunk = updates[i:i + BATCH]
+            self.calls += 1
             r = await self.client.patch(self.url, headers=self.headers, json=chunk, timeout=30)
             if r.status_code >= 400:
+                self._rows = None  # e.g. a row was deleted: re-read before trying again
                 raise httpx.HTTPStatusError(f"NocoDB update failed: {r.status_code} {r.text[:300]}",
                                             request=r.request, response=r)
-            self._sent_changed.update({u["Id"]: u[self.f_changed] for u in chunk})
+            for u in chunk:  # keep the cache in step with what NocoDB now holds
+                self._sent_changed[u["Id"]] = u[self.f_changed]
+                if u["Id"] in by_id:
+                    by_id[u["Id"]].update({k: v for k, v in u.items() if k != "Id"})
         return len(updates)

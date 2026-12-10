@@ -156,7 +156,7 @@ Where it shows:
 
 ## NocoDB readback (MW EIS Service Tasks)
 
-When `NOCODB_API_TOKEN` and `NOCODB_TABLE_ID` are set, the service reads the `Circuits` column of every row in the Tasks table every 30 seconds. The column is free text such as `1218` or `2305,2306`. It then fills in three columns it owns:
+When `NOCODB_API_TOKEN` and `NOCODB_TABLE_ID` are set, the service reads the `Circuits` column of every row in the Tasks table. It keeps the table in memory. Changes reach NocoDB as they happen; see the notes below. The column is free text such as `1218` or `2305,2306`. It then fills in three columns it owns:
 
 | Column | Type | Shows |
 |---|---|---|
@@ -167,7 +167,14 @@ When `NOCODB_API_TOKEN` and `NOCODB_TABLE_ID` are set, the service reads the `Ci
 - **Writes are minimal.** Only rows whose readback changed are written, and only those three columns. Clearing a row's `Circuits` clears its readback.
 - **Startup:** the first sync waits until every enabled panel has been polled, so rows don't flash `Not monitored` on startup.
 - **Header pill:** the dashboard header shows a "NocoDB synced" pill, or the error if a sync fails.
-- **Clearing on edit:** the NocoDB automation **"Clear circuit readback when Circuits changes"** (in the base's Automations) blanks the three columns as soon as someone edits `Circuits`, so an old reading is never shown against new circuits. The service refills them on its next sync (every 15 s by default). The automation has to be switched on in NocoDB.
+- **Edits to Circuits (push):** two NocoDB automations call the monitor, and it writes that task's readback straight away (one API call):
+  - **"Clear circuit readback when Circuits changes"** runs when Circuits is edited. It blanks the readback, then sends `POST /api/nocodb/hook`.
+  - **"Circuit readback for new tasks"** runs when a task is created. Tasks with no circuits cost nothing.
+  - Both send the header `X-Hook-Token: $NOCODB_HOOK_TOKEN`. Both have to be switched on in NocoDB.
+  - **Cloudflare Access:** because Access sits in front of the site, `/api/nocodb/hook` needs its own Access application with a **Bypass** policy. The hook token is what protects that path.
+- **Status changes (push):** the monitor writes to NocoDB when a circuit's status changes. It waits `NOCODB_SYNC_INTERVAL_S` (5 s) so that a batch of changes goes out as one write. Nothing is sent while nothing changes.
+- **Safety re-read:** the task list is re-read every `NOCODB_REFRESH_S` (1 hour), to catch anything a hook missed.
+- **API budget:** expect about 24 re-reads a day, plus one call per Circuits edit and one per burst of status changes. The NocoDB pill's tooltip shows the number of calls since the service started.
 - **Column names** are configurable (`NOCODB_*_FIELD`), and so is the table (`NOCODB_TABLE_ID`).
 
 ## Usage history

@@ -120,7 +120,7 @@ function renderStats() {
   if (n && n.enabled) {
     if (n.error) np.replaceChildren(el("span", { class: "dot bad" }), "NocoDB: " + n.error.slice(0, 60));
     else np.replaceChildren(el("span", { class: n.last_sync ? "dot ok" : "dot" }), n.last_sync ? "NocoDB synced " + ago(n.last_sync) : "NocoDB waiting");
-    np.title = n.error || "";
+    np.title = n.error || (n.api_calls != null ? `${n.api_calls} NocoDB API calls since the service started` : "");
   }
 
   const banners = [];
